@@ -1,0 +1,10 @@
+# Catkin build artifacts
+build/
+devel/
+log/
+
+# VSCode settings
+.vscode/
+
+# Tar files
+*.tar

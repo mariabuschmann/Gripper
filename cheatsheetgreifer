@@ -1,0 +1,28 @@
+cd catkin
+
+sudo lsof /dev/ttyACM0
+
+sudo kill <PID>
+
+docker run -it --rm --device=/dev/ttyACM0 weiss_gripper_image:latest
+
+neue terminal::
+
+docker ps
+
+Conteiner id benutzen zb 123 für:
+
+docker exec -it 123 /bin/bash
+
+source /root/catkin_ws/devel/setup.bash
+
+cd src/weiss_gripper_ieg76/src/
+
+chmod +x gripper_close.py
+
+rosservice call /gripper_srv "{position: 40, force: 25, relative: false}" 
+
+
+
+
+

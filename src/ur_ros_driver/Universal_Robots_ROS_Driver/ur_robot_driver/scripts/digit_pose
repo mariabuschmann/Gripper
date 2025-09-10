@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+import rospy
+from std_msgs.msg import Bool
+# from geometry_msgs.msg import Pose2D
+
+import matplotlib.pyplot as plt
+import matplotlib.patches as patches
+from skimage.color import rgb2gray
+from skimage.feature import match_template
+from skimage.feature import hog
+import cv2 as cv
+import numpy as np
+import os
+import math
+from scipy import stats
+import torch
+
+from digit_interface.digit import Digit
+from digit_interface.digit_handler import DigitHandler
+
+from help_functions.pose import *
+from msg_pkg.msg import digit_msg
+from icecream import ic
+
+class GetDigitPose:
+    def __init__(self):
+        rospy.init_node('digit_pose_node')
+
+        self.start_digit()
+
+        # yolov5 model laden
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        model_path = os.path.join(current_dir, 'yolo_digit.pt')
+        self.model = torch.hub.load('ultralytics/yolov5','custom', path = model_path)
+
+        rospy.Subscriber('statusGripper_topic', Bool, self.gripper_callback)
+
+        self.pose2d_pub = rospy.Publisher('pose2d_digit', digit_msg, queue_size=1)
+        
+    '''DIGIT Sensor initialisieren und starten'''
+    def start_digit(self):
+        #get the serial of the connected digit
+        # self.digit_l = Digit("D20674", "left")
+        self.digit_l = Digit("D20680", "left")
+
+        # Connect to a Digit device with serial number
+        self.digit_l.connect()
+        
+        # Change DIGIT resolution to QVGA
+        qvga_res = Digit.STREAMS["QVGA"]
+        self.digit_l.set_resolution(qvga_res)
+        
+        # # Change DIGIT FPS to 30fps
+        fps_30 = Digit.STREAMS["QVGA"]["fps"]["30fps"]
+        self.digit_l.set_fps(fps_30)
+        
+        # Maximum value for all channels is 15
+        self.digit_l.set_intensity(15)
+        
+        # list um die aufgenommenen frames zu speichern
+        self.frame_l = []
+
+        ic("digit-stream start")
+
+    '''
+    Koordinatentransformation um die Korrektur in y & z Richtung zu berechnen
+    ist notwendig vor allem beim Einstecken, da geringe Toleranz
+    '''
+    def anpassung_usb(self, pitch, y, x):
+        vector = np.array([x,y])
+        rotation = np.array([[math.cos(pitch), -math.sin(pitch)], [math.sin(pitch), math.cos(pitch)]])
+        vector_new = rotation.dot(vector)
+        yy = vector_new[1]
+        zz = vector_new[0]
+        return yy, zz
+
+    '''callback function for the statusGripper Topic'''
+    def gripper_callback(self,msg):
+        ic("gripper callback")
+        # um die Gruenlicht Probleme am Anfang von Aufnahmenserien zu vermeiden, beruecksichtigen wir die Aufnahmen ab 60
+        for i in range(100): 
+            if i > 60:
+                frameL = self.digit_l.get_frame()
+
+                # ein rgb frame fuer yolo detection
+                if i == 99:
+                    self.frame_rgb = frameL.copy()
+
+                # RGB to Gray
+                src_l = cv.cvtColor(np.array(frameL), cv.COLOR_BGR2GRAY)
+
+                self.frame_l.append(src_l)
+                # self.frame_r.append(src_r)
+
+        self.frame_l = np.array(self.frame_l)
+        # True means DIGIT soll anfangen richtig zu arbeiten
+        if msg.data == True:
+
+            msg = digit_msg()
+            x = []
+            y = []
+            theta1 = []
+            res_l = []
+            list_l =[]
+            winkel =[]
+            num = 0
+
+            for i in range(self.frame_l.shape[0]):
+                # extrahier Information aus dem DIGIT_frame
+                x_l, y_l, theta1_l, res, liste, winkel1 = get_digit_pose(self.frame_l[i])
+                ic("Winkel aus get_digit_pose", winkel1)
+
+                # sobald keine None detektiert wurde, weiter
+                if x_l != None:
+                    x.append(x_l)
+                    y.append(y_l)
+                    theta1.append(theta1_l)
+                    res_l.append(res)
+                    list_l.append(liste)
+                    for i in winkel1:
+                        winkel.append(i)
+                    num += 1
+
+                if num == 30:
+                    break
+            # extrahier Informationen aus der YOLO-Detektion
+            winkel_yolo, wurzel_pos = self.detect_pose_yolo(self.frame_rgb)
+            ic(winkel_yolo)
+
+            np_winkel = np.array(winkel)
+            ic(np_winkel, 'vor Filtern')
+
+            # Winkel mit Betrag kleiner als 70 werden als FalschDetektion rausgefitert
+            np_winkel = np_winkel[np.abs(np_winkel) > 70]
+            ic(np_winkel)
+
+            # mean und standard Abweichung
+            mean_from_scipy, std_from_scipy = stats.norm.fit(np_winkel)
+            ic(f"mean_from_scipy and std_from_scipy are : {mean_from_scipy, std_from_scipy}")
+
+            np_winkel_abs = np.abs(np_winkel)
+
+            # mittels histogram teilen wir die Winkel in zwei Gruppen
+            bin, bin_edge = np.histogram(np_winkel_abs, 2)
+            ic(bin, bin_edge)
+
+            if bin[1] > bin[0] or bin[0] == bin[1]:
+                winkel_binned = np_winkel_abs[np_winkel_abs > bin_edge[1]]
+            
+            if bin[0] > bin[1]:
+                winkel_binned = np_winkel_abs[np_winkel_abs < bin_edge[1]]
+            
+            winkel_binned = winkel_binned
+            end_winkel = np.median(winkel_binned)
+            ic("Bin-Winkel:", end_winkel, bin_edge)
+            
+            theta_list = np.array([mean_from_scipy, end_winkel])
+            abweichung = 100
+            ic(np.std(theta_list))
+            print("checkpoint 1")
+
+            # ueberpruefen, ob die standardabweichung von den Ergebnissen der obigen zwei Methoden zu hoch 
+            if np.std(theta_list) < abweichung:
+
+                if end_winkel < 0:
+                    theta_avg = 180 - abs(mean_from_scipy + end_winkel)/2
+                    if std_from_scipy > 10:
+                        theta_avg = 180 - abs(end_winkel)
+                else:
+                    theta_avg = abs(mean_from_scipy + end_winkel)/2
+                    if std_from_scipy > 10:
+                        theta_avg = abs(end_winkel)
+
+                x = np.array(x)
+                y = np.array(y)
+                
+                # theta_avg = np.median(theta1)
+                x_avg = np.median(x)
+                y_avg = np.median(y)
+
+                theta = theta_avg
+
+                # skalierung von digit Frame zu Weltkoordinatensystem
+                z = (abs(y_avg)-160)/160*0.012
+                y = (abs(x_avg)-120)/120*0.009
+                ic(z,y, "unbearbeit")
+
+                pitch = (90 - abs(theta))/180*math.pi
+                # Korrektur in y & z Richtung
+                y,z = self.anpassung_usb(pitch, z, y)
+
+                roll = 0
+                ic(z, y, theta)
+                pitch = (90 - theta)/180*math.pi
+                yaw = 0
+                
+                # publish msg mit den berechneten Ergebnissen
+                msg.x = 0.0
+                msg.y = y
+                msg.z = z
+                msg.roll = roll
+                # msg.pitch = pitch
+                msg.pitch = (90 - abs(theta))/180*math.pi
+                msg.yaw = yaw
+                msg.flipflop = False
+                msg.success = True
+                self.pose2d_pub.publish(msg)
+            else:
+                msg.x = 0.0
+                msg.y = 0
+                msg.z = 0
+                msg.roll = 0
+                # msg.pitch = pitch
+                msg.pitch = 0
+                msg.yaw = 0
+                msg.flipflop = False
+                msg.success = False
+                self.pose2d_pub.publish(msg)
+
+    '''
+    yolo Detektion von USB, zwei Klassen werden detektiert, Kreise und Wurzel
+    aus den Detektionsergebnisse werden die Position und Winkel von dem USB in DIGIT-Frame ermittelt
+    '''
+    def detect_pose_yolo(self, frame):
+
+        results = self.model(frame)
+        results.show()
+        results.save()
+        a = results.pandas().xyxy[0][results.pandas().xyxy[0].name == "digit_usbA_circle"]
+        b = results.pandas().xyxy[0][results.pandas().xyxy[0].name == "digit_usbA_root"]
+        kreis_list = []
+
+        if a.shape[0] == 3 and b.shape[0] == 1: 
+        
+            print("results panda")
+            current2 = b.iloc[0]
+
+            for i in range(3):
+                current = a.iloc[i]
+                usb_kreis = [
+                    (current.xmin + current.xmax)/2,
+                    (current.ymin + current.ymax)/2
+                ]
+                kreis_list.append(usb_kreis)
+                
+            
+                usb_wurzel = [
+                    (current2.xmin + current2.xmax)/2,
+                    (current2.ymin + current2.ymax)/2
+                ]
+            
+            distant = [self.count_dis(kreis_list[i], usb_wurzel) for i in range(3)]
+            index_big_kreis = distant.index(min(distant))
+            big_kreis = kreis_list[index_big_kreis]
+            mittel_punkt = [0, 0]
+            for i in range(3):
+                if i != index_big_kreis:
+                    h_var = kreis_list[i]
+                    mittel_punkt[0] += h_var[0]
+                    mittel_punkt[1] += h_var[1]
+            mittel_punkt = [i/2 for i in mittel_punkt] 
+            x = np.array([mittel_punkt[0], big_kreis[0], usb_wurzel[0]])
+            y = np.array([mittel_punkt[1], big_kreis[1], usb_wurzel[1]])
+
+            # mittels LinerRegression die Steigung berechnen
+            slope, intercept, r_value, p_value, std_err = stats.linregress(x, y)
+
+            angel = math.atan((big_kreis[1]- usb_wurzel[1])/(big_kreis[0] - usb_kreis[0]))
+            angel2 = math.atan((big_kreis[1]- mittel_punkt[1])/(big_kreis[0] - mittel_punkt[0]))
+            slope = slope * 180 / 3.14
+            angel = angel * 180 /3.14
+            angel2 = angel2 * 180 /3.14
+            ic(slope)
+            ic(angel)
+            ic(angel2)
+            angel_final = (slope + angel2)/2 
+            if angel_final >= 0:
+                angel_final = angel_final + 90
+            else:
+                angel_final = - angel_final
+            ic(angel_final)
+            return angel_final, usb_wurzel
+
+        else:
+            return None, None
+
+    def run(self):
+        rospy.spin()
+
+if __name__ == '__main__':
+    try:
+        node = GetDigitPose()
+        node.run()
+    except rospy.ROSInterruptException:
+        pass

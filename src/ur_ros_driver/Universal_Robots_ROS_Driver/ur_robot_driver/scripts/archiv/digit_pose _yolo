@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+
+# -- BEGIN LICENSE BLOCK ----------------------------------------------
+# Copyright 2021 FZI Forschungszentrum Informatik
+# Created on behalf of Universal Robots A/S
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# -- END LICENSE BLOCK ------------------------------------------------
+#
+# ---------------------------------------------------------------------
+# !\file
+#
+# \author  Felix Exner mauch@fzi.de
+# \date    2021-08-05
+#
+#
+# ---------------------------------------------------------------------
+import sys
+
+import rospy
+import geometry_msgs.msg as geometry_msgs
+from std_msgs.msg import Bool
+from tf2_msgs.msg import TFMessage
+import geometry_msgs.msg as geometry_msgs
+from typing import Any
+import torch
+import os
+import time
+import matplotlib
+import numpy as np  
+import math
+from tf.transformations import euler_from_quaternion, quaternion_from_euler
+# from robot_srv_pkg.srv import position , positionResponse
+# from msg_pkg.msg import digit_msg
+
+from geometry_msgs.msg import PoseStamped
+
+from scipy import stats
+
+
+
+from digit_interface.digit import Digit
+from digit_interface.digit_handler import DigitHandler
+
+import cv2 as cv
+
+from std_msgs.msg import Bool
+
+from help_functions.help_func import *
+
+from icecream import ic
+
+# Compatibility for python2 and python3
+if sys.version_info[0] < 3:
+    input = raw_input
+
+
+
+class GetDigitPose:
+    """Small trajectory client to test a joint trajectory"""
+
+    def __init__(self):
+        # rospy.init_node('digit_pose_node')
+        # rospy.Subscriber('statusGripper_topic', Bool, self.gripper_callback)
+        # self.pose2d_pub = rospy.Publisher('pose2d_digit', digit_msg, queue_size=1)
+        
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        model_path = os.path.join(current_dir, 'yolo_digit.pt')
+        self.model = torch.hub.load('ultralytics/yolov5','custom', path = model_path)
+
+        print("Digit orientierung Detection")
+        
+    def start_digit(self):
+        #get the serial of the connected digit
+        digit_l = Digit("D20674", "left")
+        digit_r = Digit("D20680", "right")
+
+        # Connect to a Digit device with serial number
+        digit_l.connect()
+        digit_r.connect()
+        
+        # Change DIGIT resolution to QVGA
+        
+        qvga_res = Digit.STREAMS["QVGA"]
+        digit_l.set_resolution(qvga_res)
+        digit_r.set_resolution(qvga_res)
+        
+        # # Change DIGIT FPS to 30fps
+        fps_30 = Digit.STREAMS["QVGA"]["fps"]["30fps"]
+        digit_l.set_fps(fps_30)
+        digit_r.set_fps(fps_30)
+        # Maximum value for all channels is 15
+        digit_l.set_intensity(15)
+        digit_r.set_intensity(15)
+        
+        rospy.sleep(2)
+        self.frame_l = []
+        self.frame_r = []
+
+        for i in range(100): 
+            if i > 60:
+                frameL = digit_l.get_frame()
+                frameR = digit_r.get_frame()
+                # if type(frameL) is list:
+                #     frameL = np.array(frameL)
+
+                src_l = cv.cvtColor(np.array(frameL), cv.COLOR_BGR2GRAY)
+                src_r = cv.cvtColor(np.array(frameR), cv.COLOR_BGR2GRAY)
+                self.frame_l.append(src_l)
+                self.frame_r.append(src_r)
+
+        self.frame_l = np.array(self.frame_l)
+        self.frame_r = np.array(self.frame_r)
+    def search_best(self, l):
+        c = l
+        for i in range(len(l)-2):
+            avg = sum(c)/len(c)
+            curr = [abs(c[i]-avg) for i in range(len(c))]
+            index = curr.index(max(curr))
+            c.pop(index)
+        return c[-1]
+
+    def gripper_callback(self,msg):
+        ic("gripper callback")
+        if msg.data == True:
+
+            msg = digit_msg()
+            x = []
+            y = []
+            theta1 = []
+            res_l = []
+            list_l =[]
+            winkel =[]
+            ic("Sensor now arbeiten")
+            num = 0
+            for i in range(self.frame_l.shape[0]):
+                # x_l, y_l, theta1_l, res, liste, winkel1 = get_digit_pose(self.frame_l[i])
+                ic(f'Winkel aus get_digit_pose {winkel1}')
+                if x_l != None:
+                    x.append(x_l)
+                    y.append(y_l)
+                    theta1.append(theta1_l)
+                    res_l.append(res)
+                    list_l.append(liste)
+                    for i in winkel1:
+                        ic(i, '#############################################')
+                        winkel.append(i)
+                    num += 1
+
+                if num == 30:
+                    # np_theta = np.array(theta1)
+                    # np.percentile()
+                    break
+
+            # xx = []
+            # yy = []
+            # theta11 = []
+            # res_r = []
+            # list_r =[]  
+            # for i in range(len(self.frame_r)):
+            #     x_r, y_r, theta1_r, res, liste = get_digit_pose(self.frame_l[i])
+            #     xx.append(x_r)
+            #     yy.append(y_r)
+            #     theta11.append(theta1_r)
+            #     res_r.append(res)
+            #     list_r.append(liste)
+            ic(winkel, '""""""""""""""""""""""""""""""""""""""""""""""""""')           
+            np_winkel = np.array(winkel)
+            mean_from_scipy, std_from_scipy = stats.norm.fit(np_winkel)
+            ic(f"mean_from_scipy and std_from_scipy are : {mean_from_scipy, std_from_scipy}")
+            np_winkel_abs = np_winkel+180
+            bin, bin_edge = np.histogram(np_winkel_abs, 2)
+
+            if bin[1] > bin[0] or bin[0] == bin[1]:
+                winkel_binned = np_winkel_abs[np_winkel_abs > bin_edge[1]]
+            
+            if bin[0] > bin[1]:
+                winkel_binned = np_winkel_abs[np_winkel_abs < bin_edge[1]]
+            
+            winkel_binned = winkel_binned -180
+            end_winkel = np.mean(winkel_binned)
+            ic(end_winkel, bin_edge)
+            theta_search = self.search_best(theta1)
+            theta_list = np.array([mean_from_scipy, end_winkel])
+            abweichung = 5
+            ic(np.std(theta_list))
+            if np.std(theta_list) < abweichung:
+
+
+                if mean_from_scipy < 0 :
+                    theta_avg = 180 - abs(mean_from_scipy + end_winkel)/2
+                else:
+                    theta_avg = abs(mean_from_scipy + end_winkel)/2
+                x = np.array(x)
+                y = np.array(y)
+                # theta1 = np.array(theta1)
+                # check = np.array(theta1)
+                # theta_avg = np.percentile(theta1,90)
+                
+                # theta_avg = np.median(theta1)
+                x_avg = np.median(x)
+                y_avg = np.median(y)
+
+                # theta_avg = sum(theta1)/len(theta1)
+                # x_avg = sum(x)/len(x)
+                # y_avg = sum(y)/len(y)
+                # for i in range(len(theta1)):
+                #     if  abs(theta_avg - theta1[i]) < 3:
+                #         end_num += 1
+                #         theta_end += theta1[i]
+                #     if abs(x[i] - x_avg) < 30:
+                #         x_num += 1
+                #         x_end += x[i]
+                #     if abs(y[i] - y_avg) < 30:
+                #         y_num += 1
+                #         y_end += y[i]
+                # theta_final = theta_end / end_num
+                # x_final = x_end / x_num
+                # y_final = y_end / y_num
+                    
+                    
+                # xx, yy, theta2, res_r, liste2 = get_digit_pose(self.frame_r[0])
+
+                theta = theta_avg
+                
+                # z = -0.138 + 0.185 - x/320*0.024
+                # y = -0.425 + y/240*0.018
+                z = (y_avg-160)/160*0.012
+                y = (x_avg-120)/120*0.009
+                roll = 0
+                ic(z, y, theta)
+                pitch = (90 - theta)/180*math.pi
+                yaw = 0
+                
+                
+                msg.x = 0.0
+                msg.y = y
+                msg.z = z
+                msg.roll = roll
+                # msg.pitch = pitch
+                msg.pitch = (90 - abs(theta))/180*math.pi
+                msg.yaw = yaw
+                msg.flipflop = False
+                msg.success = True
+                self.pose2d_pub.publish(msg)
+            else:
+                msg.x = 0.0
+                msg.y = 0
+                msg.z = 0
+                msg.roll = 0
+                # msg.pitch = pitch
+                msg.pitch = 0
+                msg.yaw = 0
+                msg.flipflop = False
+                msg.success = False
+                self.pose2d_pub.publish(msg)
+    
+    def count_dis(self, list1, list2):
+        ic(list1,list2)
+        return (list1[0]-list2[0])**2 + (list1[1]-list2[1])**2 
+
+
+    def detect_pose(self):
+        print("detect pose")
+        frame = "/home/xinyu/ur_ros_driver/src/weiss_gripper_ieg76/src/rgb_7.jpg"
+
+        results = self.model(frame)
+        results.show()
+        results.save()
+        a = results.pandas().xyxy[0][results.pandas().xyxy[0].name == "digit_usbA_circle"]
+        b = results.pandas().xyxy[0][results.pandas().xyxy[0].name == "digit_usbA_root"]
+        ic(a)
+        ic(a.shape)
+        ic(a.iloc[0])
+        ic(b.iloc[0])
+        kreis_list = []
+
+        if a.shape[0] == 3 and b.shape[0] == 1: # 
+        
+            print("results panda")
+            current2 = b.iloc[0]
+
+            for i in range(3):
+                current = a.iloc[i]
+                usb_kreis = [
+                    (current.xmin + current.xmax)/2,
+                    (current.ymin + current.ymax)/2
+                ]
+                kreis_list.append(usb_kreis)
+                
+            
+                usb_wurzel = [
+                    (current2.xmin + current2.xmax)/2,
+                    (current2.ymin + current2.ymax)/2
+                ]
+            
+            distant = [self.count_dis(kreis_list[i], usb_wurzel) for i in range(3)]
+            index_big_kreis = distant.index(min(distant))
+            big_kreis = kreis_list[index_big_kreis]
+            mittel_punkt = [0, 0]
+            for i in range(3):
+                if i != index_big_kreis:
+                    h_var = kreis_list[i]
+                    mittel_punkt[0] += h_var[0]
+                    mittel_punkt[1] += h_var[1]
+            mittel_punkt = [i/2 for i in mittel_punkt] 
+            x = np.array([mittel_punkt[0], big_kreis[0], usb_wurzel[0]])
+            y = np.array([mittel_punkt[1], big_kreis[1], usb_wurzel[1]])
+
+            slope, intercept, r_value, p_value, std_err = stats.linregress(x, y)
+            angel = math.atan((big_kreis[1]- usb_wurzel[1])/(big_kreis[0] - usb_kreis[0]))
+            angel2 = math.atan((big_kreis[1]- mittel_punkt[1])/(big_kreis[0] - mittel_punkt[0]))
+            slope = slope * 180 / 3.14
+            angel = angel * 180 /3.14
+            angel2 = angel2 * 180 /3.14
+            ic(slope)
+            ic(angel)
+            ic(angel2)
+            angel_final = (slope + angel2)/2 
+            if angel_final >= 0:
+                angel_final = angel_final + 90
+            else:
+                angel_final = - angel_final
+            ic(angel_final)
+            return angel_final, big_kreis
+                
+            # print("results.pandas().xyxy[0]")    
+            # print(results.pandas().xyxy[0])
+            # print(usb_middlepoint_bild, "usb-punkt")
+        else:
+            # print("123")
+            # msg.x = 0.0
+            # msg.y = 0
+            # msg.z = 0
+            # msg.roll = 0
+            # # msg.pitch = pitch
+            # msg.pitch = 0
+            # msg.yaw = 0
+            # msg.flipflop = False
+            # msg.success = False
+            # self.pose2d_pub.publish(msg)
+            return None, None
+
+            
+
+            
+        # aufnahme_data =cv.imread(img_path)
+        # aufnahme_data = cv.cvtColor(aufnahme_data, cv.COLOR_BGR2RGB)
+
+        # usb_to_rot_bild = usb_middlepoint_bild[0] - np.array([x,y])
+        # ic(usb_to_rot_bild)
+
+        # usb_to_rot_skaliert = usb_to_rot_bild * scal
+        # usb_to_rot_base = np.array([usb_to_rot_skaliert[1],usb_to_rot_skaliert[0]])
+        # ic(usb_to_rot_base)
+
+        # rot_base = np.array([-0.549, -0.235])
+        # ic(rot_base)
+
+        # usb_middlepoint_base = usb_to_rot_base + rot_base
+        # ic(usb_middlepoint_base)
+
+        # pose_msg = geometry_msgs.Pose()
+        # pose_msg.position.x = float(usb_middlepoint_base[0])
+        # pose_msg.position.y = float(usb_middlepoint_base[1])
+        # pose_msg.position.z = -0.138    
+        # pose_msg.orientation.x = 0.0
+        # pose_msg.orientation.y = 1.0
+        # pose_msg.orientation.z = 0.0
+        # pose_msg.orientation.w = 0.0
+
+        # self.pub.publish(pose_msg)
+
+        print("detected pose from camera wurde gepublished")
+
+        # else:
+        #     print("Camera has no detection")
+
+
+def main() -> None:
+
+    node = GetDigitPose()
+    #node.foto_aufnehmen()
+    node.detect_pose()
+    
+    rospy.spin()
+
+if __name__ == "__main__":
+    main()

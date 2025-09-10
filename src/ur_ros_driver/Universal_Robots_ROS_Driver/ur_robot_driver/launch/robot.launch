@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<launch>
+    <!-- start robot_server -->
+    <node pkg="robot_srv_pkg" type="move_srv.py" name="robot_server" output="screen"></node>
+    <!-- start robot node -->
+    <node pkg="ur_robot_driver" type="roboter2.py" name="robot_node" output="screen"></node>
+    <!-- start kamera node -->
+    <node pkg="ur_robot_driver" type="kamera2.py" name="kamera_node" output="screen"></node>
+    <!-- start digit node -->
+    <node pkg="ur_robot_driver" type="digit_pose" name="digit_node" output="screen"></node>
+    <!-- start greifer driver -->
+    <node pkg="weiss_gripper_ieg76" type="driver.py" name="ieg_driver" output="screen">
+        <param name="serial_port_address" value="/dev/ttyACM0"/>
+    </node>
+    <!-- start greifer server -->
+    <node pkg="weiss_gripper_ieg76" type="gripper_srv.py" name="gripper_srv" output="screen"></node> 
+
+</launch>

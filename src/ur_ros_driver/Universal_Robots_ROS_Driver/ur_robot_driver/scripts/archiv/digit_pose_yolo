@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+import rospy
+from std_msgs.msg import Bool
+# from geometry_msgs.msg import Pose2D
+
+import matplotlib.pyplot as plt
+import matplotlib.patches as patches
+from skimage.color import rgb2gray
+from skimage.feature import match_template
+from skimage.feature import hog
+import cv2 as cv
+import numpy as np
+import os
+import math
+from scipy import stats
+
+from digit_interface.digit import Digit
+from digit_interface.digit_handler import DigitHandler
+
+from help_functions.pose import *
+from msg_pkg.msg import digit_msg
+
+
+
+
+class GetDigitPose:
+    def __init__(self):
+        rospy.init_node('digit_pose_node')
+        self.start_digit()
+
+        rospy.Subscriber('statusGripper_topic', Bool, self.gripper_callback)
+
+        self.pose2d_pub = rospy.Publisher('pose2d_digit', digit_msg, queue_size=1)
+        
+    
+    def start_digit(self):
+        #get the serial of the connected digit
+        digit_l = Digit("D20674", "left")
+        digit_r = Digit("D20680", "right")
+
+        # Connect to a Digit device with serial number
+        digit_l.connect()
+        digit_r.connect()
+        
+        # Change DIGIT resolution to QVGA
+        
+        qvga_res = Digit.STREAMS["QVGA"]
+        digit_l.set_resolution(qvga_res)
+        digit_r.set_resolution(qvga_res)
+        
+        # # Change DIGIT FPS to 30fps
+        fps_30 = Digit.STREAMS["QVGA"]["fps"]["30fps"]
+        digit_l.set_fps(fps_30)
+        digit_r.set_fps(fps_30)
+        # Maximum value for all channels is 15
+        digit_l.set_intensity(15)
+        digit_r.set_intensity(15)
+        
+        rospy.sleep(2)
+        self.frame_l = []
+        self.frame_r = []
+
+        for i in range(100): 
+            if i > 60:
+                frameL = digit_l.get_frame()
+                frameR = digit_r.get_frame()
+                # if type(frameL) is list:
+                #     frameL = np.array(frameL)
+
+                src_l = cv.cvtColor(np.array(frameL), cv.COLOR_BGR2GRAY)
+                src_r = cv.cvtColor(np.array(frameR), cv.COLOR_BGR2GRAY)
+                self.frame_l.append(src_l)
+                self.frame_r.append(src_r)
+
+        self.frame_l = np.array(self.frame_l)
+        self.frame_r = np.array(self.frame_r)
+        
+    def search_best(self, l):
+        c = l
+        for i in range(len(l)-2):
+            avg = sum(c)/len(c)
+            curr = [abs(c[i]-avg) for i in range(len(c))]
+            index = curr.index(max(curr))
+            c.pop(index)
+        return c[-1]
+
+    def gripper_callback(self,msg):
+        print("gripper callback")
+        if msg.data == True:
+
+            msg = digit_msg()
+            x = []
+            y = []
+            theta1 = []
+            res_l = []
+            list_l =[]
+            winkel =[]
+            print("Sensor now arbeiten")
+            num = 0
+            for i in range(self.frame_l.shape[0]):
+                x_l, y_l, theta1_l, res, liste, winkel = get_digit_pose(self.frame_l[i])
+                
+                if x_l != None:
+                    x.append(x_l)
+                    y.append(y_l)
+                    theta1.append(theta1_l)
+                    res_l.append(res)
+                    list_l.append(liste)
+                    winkel.append(winkel)
+                    num += 1
+
+                if num == 30:
+                    # np_theta = np.array(theta1)
+                    # np.percentile()
+                    break
+
+            # xx = []
+            # yy = []
+            # theta11 = []
+            # res_r = []
+            # list_r =[]  
+            # for i in range(len(self.frame_r)):
+            #     x_r, y_r, theta1_r, res, liste = get_digit_pose(self.frame_l[i])
+            #     xx.append(x_r)
+            #     yy.append(y_r)
+            #     theta11.append(theta1_r)
+            #     res_r.append(res)
+            #     list_r.append(liste)
+            np_winkel = np.array(winkel)
+            mean_from_scipy, std_from_scipy = stats.norm.fit(np_winkel)
+            print(f"mean_from_scipy and std_from_scipy are : {mean_from_scipy, std_from_scipy}")
+            bins, bin_edge = np.histogram(np_winkel, 2)
+            
+            if len(bin[1]) > len(bin[0]) or len(bin[1]) == len(bin[0]):
+                winkel_binned = np_winkel[np_winkel > bin_edge]
+            
+            if len(bin[1]) < len(bin[0]):
+                winkel_binned = np_winkel[np_winkel < bin_edge]
+                
+            end_winkel = np.mean(winkel_binned)
+            
+            
+            x = np.array(x)
+            y = np.array(y)
+            # theta1 = np.array(theta1)
+            # check = np.array(theta1)
+            theta_avg = np.percentile(theta1,90)
+            theta_avg = self.search_best(theta1)
+            # theta_avg = np.median(theta1)
+            x_avg = np.median(x)
+            y_avg = np.median(y)
+
+            # theta_avg = sum(theta1)/len(theta1)
+            # x_avg = sum(x)/len(x)
+            # y_avg = sum(y)/len(y)
+            # for i in range(len(theta1)):
+            #     if  abs(theta_avg - theta1[i]) < 3:
+            #         end_num += 1
+            #         theta_end += theta1[i]
+            #     if abs(x[i] - x_avg) < 30:
+            #         x_num += 1
+            #         x_end += x[i]
+            #     if abs(y[i] - y_avg) < 30:
+            #         y_num += 1
+            #         y_end += y[i]
+            # theta_final = theta_end / end_num
+            # x_final = x_end / x_num
+            # y_final = y_end / y_num
+                
+                
+            # xx, yy, theta2, res_r, liste2 = get_digit_pose(self.frame_r[0])
+
+            theta = theta_avg
+            
+            # z = -0.138 + 0.185 - x/320*0.024
+            # y = -0.425 + y/240*0.018
+            z = (y_avg-160)/160*0.012
+            y = (x_avg-120)/120*0.009
+            roll = 0
+            print(f'z, y, theta:{z, y, theta}')
+            pitch = (90 - theta)/180*math.pi
+            yaw = 0
+            
+            
+            msg.x = 0.0
+            msg.y = y
+            msg.z = z
+            msg.roll = roll
+            # msg.pitch = pitch
+            msg.pitch = (90 - abs(theta))/180*math.pi
+            msg.yaw = yaw
+            msg.flipflop = False
+            msg.success = True
+            self.pose2d_pub.publish(msg)
+
+    def run(self):
+        rospy.spin()
+
+if __name__ == '__main__':
+    try:
+        node = GetDigitPose()
+        node.run()
+    except rospy.ROSInterruptException:
+        pass

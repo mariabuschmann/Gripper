@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+import rospy
+from std_msgs.msg import Bool
+import socket
+
+#Socket setings
+HOST="10.1.0.50" #replace by the IP address of the UR robot
+PORT=63352 #PORT used by robotiq gripper
+
+def publisher():
+    
+   
+    global pub  # Use the global variable within the function
+    greifer_status = True
+    if greifer_status == True:
+        signal = True
+    else:
+        signal = False
+    pub = rospy.Publisher("status_gripper", Bool, queue_size=10, latch=True)
+    pub.publish(signal)
+    rospy.loginfo("status published")
+
+
+def main():
+    rospy.init_node("status_gripper")
+
+    publisher()
+
+    rospy.spin()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except rospy.ROSInterruptException:
+        pass
+
+
+
+
+#Socket communication
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    #open the socket
+    s.connect((HOST, PORT))
+    s.sendall(b'GET POS\n')
+    data = s.recv(2**10)
+
+#Print finger position
+#Gripper finger position is between 0 (Full open) and 255 (Full close)
+print('Gripper finger position is: ', data)
+#############################################################
